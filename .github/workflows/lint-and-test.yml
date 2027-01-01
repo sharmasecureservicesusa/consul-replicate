@@ -1,0 +1,117 @@
+# Copyright (c) HashiCorp, Inc.
+# SPDX-License-Identifier: MPL-2.0
+
+name: Lint and Test
+on: ["push", "workflow_dispatch"]
+permissions: {}
+jobs:
+  lint-actions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Lint workflow
+        uses: docker://docker.mirror.hashicorp.services/rhysd/actionlint:latest
+  go-version:
+    runs-on: ubuntu-latest
+    needs:
+      - lint-actions
+    outputs:
+      go-version: ${{ steps.go-version.outputs.go-version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Determine Go version
+        id: go-version
+        # We use .go-version as our source of truth for current Go
+        # version, because "goenv" can react to it automatically.
+        run: |
+          echo "Building with Go $(cat .go-version)"
+          echo "go-version=$(cat .go-version)" >> "$GITHUB_OUTPUT"
+  lint:
+    runs-on: ubuntu-latest
+    needs:
+      - go-version
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ needs.go-version.outputs.go-version }}
+      - name: Go CI lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          args: "--verbose"
+          only-new-issues: false
+  unit-tests:
+    runs-on: ubuntu-latest
+    needs:
+      - go-version
+    env:
+      TEST_RESULTS_DIR: /tmp/unit-test-results
+      GOTESTSUM_VERSION: 1.9.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ needs.go-version.outputs.go-version }}
+      - name: Install gotestsum
+        shell: bash
+        run: |
+          url=https://github.com/gotestyourself/gotestsum/releases/download
+          curl -sSL "${url}/v${{ env.GOTESTSUM_VERSION }}/gotestsum_${{ env.GOTESTSUM_VERSION }}_linux_amd64.tar.gz" | \
+          tar -xz --overwrite -C /usr/local/bin gotestsum
+      - name: Test
+        run: |
+          mkdir -p "$TEST_RESULTS_DIR/json"
+          gotestsum \
+            --format=short-verbose \
+            --jsonfile "$TEST_RESULTS_DIR/json/go-test-race.log" \
+            --junitfile "$TEST_RESULTS_DIR/gotestsum-report.xml" \
+            -- -race ./...
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-test-results
+          path: ${{ env.TEST_RESULTS_DIR }}
+  integration-tests:
+    name: Integration test - Consul ${{ matrix.consul-version }}
+    runs-on: ubuntu-latest
+    needs:
+      - go-version
+    env:
+      TEST_RESULTS_DIR: /tmp/integration-test-results
+    strategy:
+      fail-fast: false
+      matrix:
+        consul-version:
+          - 2.0.4
+          - 1.21.5
+          - 1.22.7
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Go
+        uses: actions/setup-go@0a12ed9d6a96ab950c8f026ed9f722fe0da7ef32 # v5.0.2
+        with:
+          go-version: ${{ needs.go-version.outputs.go-version }}
+      - name: Install Consul ${{ matrix.consul-version }}
+        shell: bash
+        run: |
+          CONSUL_VERSION="${{ matrix.consul-version }}"
+          FILENAME="consul_${CONSUL_VERSION}_linux_amd64.zip"
+          curl -sSLO "https://releases.hashicorp.com/consul/${CONSUL_VERSION}/${FILENAME}" && \
+            unzip "${FILENAME}" -d /usr/local/bin && \
+            rm "${FILENAME}"
+          consul version
+      - name: Integration tests
+        run: |
+          mkdir -p "$TEST_RESULTS_DIR/${{ matrix.consul-version }}"
+          ./scripts/integration.sh "$TEST_RESULTS_DIR/${{ matrix.consul-version }}" \
+            | tee "$TEST_RESULTS_DIR/${{ matrix.consul-version }}/integration-${{ matrix.consul-version }}.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: "integration-test-results-${{ matrix.consul-version }}"
+          path: ${{ env.TEST_RESULTS_DIR }}/${{ matrix.consul-version }}

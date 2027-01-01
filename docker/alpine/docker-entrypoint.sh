@@ -1,4 +1,7 @@
 #!/bin/dumb-init /bin/sh
+# Copyright IBM Corp. 2014, 2026
+# SPDX-License-Identifier: MPL-2.0
+
 set -e
 
 # Note above that we run dumb-init as PID 1 in order to reap zombie processes

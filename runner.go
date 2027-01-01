@@ -1,3 +1,6 @@
+// Copyright IBM Corp. 2014, 2026
+// SPDX-License-Identifier: MPL-2.0
+
 package main
 
 import (
@@ -19,7 +22,6 @@ import (
 	"github.com/hashicorp/consul-template/watch"
 	"github.com/hashicorp/consul/api"
 	"github.com/hashicorp/go-multierror"
-	"github.com/pkg/errors"
 )
 
 // Regexp for invalid characters in keys
@@ -100,7 +102,9 @@ func (r *Runner) Start() {
 
 	// Add the dependencies to the watcher
 	for _, prefix := range *r.config.Prefixes {
-		r.watcher.Add(prefix.Dependency)
+		if _, err := r.watcher.Add(prefix.Dependency); err != nil {
+			log.Printf("ERR (runner) failed to add watch: %v", err)
+		}
 	}
 
 	// If once mode is on, wait until we get data back from all the views before proceeding
@@ -179,7 +183,7 @@ func (r *Runner) Stop() {
 	r.watcher.Stop()
 	if err := r.deletePid(); err != nil {
 		log.Printf("[WARN] (runner) could not remove pid at %q: %s",
-			r.config.PidFile, err)
+			*r.config.PidFile, err)
 	}
 	close(r.DoneCh)
 }
@@ -240,11 +244,7 @@ func (r *Runner) init() error {
 	r.clients = clients
 
 	// Create the watcher
-	watcher, err := newWatcher(r.config, clients, r.once)
-	if err != nil {
-		return fmt.Errorf("runner: %s", err)
-	}
-	r.watcher = watcher
+	r.watcher = newWatcher(r.config, clients, r.once)
 
 	r.data = make(map[string]*watch.View)
 
@@ -379,11 +379,11 @@ func (r *Runner) replicate(prefix *PrefixConfig, excludes *ExcludeConfigs, doneC
 
 		// Ignore if the key falls under an excluded prefix
 		if len(*excludes) > 0 {
-			sourceKey := strings.Replace(key, config.StringVal(prefix.Destination), config.StringVal(prefix.Source), -1)
+			sourceKey := strings.ReplaceAll(key, config.StringVal(prefix.Destination), config.StringVal(prefix.Source))
 			for _, exclude := range *excludes {
 				if strings.HasPrefix(sourceKey, config.StringVal(exclude.Source)) {
 					log.Printf("[DEBUG] (runner) key %q has prefix %q, excluding from deletes",
-						sourceKey, exclude.Source)
+						sourceKey, *exclude.Source)
 					excluded = true
 				}
 			}
@@ -470,10 +470,10 @@ func (r *Runner) storePid() error {
 	if err != nil {
 		return fmt.Errorf("runner: could not open pid file: %s", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	pid := os.Getpid()
-	_, err = f.WriteString(fmt.Sprintf("%d", pid))
+	_, err = fmt.Fprintf(f, "%d", pid)
 	if err != nil {
 		return fmt.Errorf("runner: could not write to pid file: %s", err)
 	}
@@ -536,18 +536,14 @@ func newClientSet(c *Config) (*dep.ClientSet, error) {
 }
 
 // newWatcher creates a new watcher.
-func newWatcher(c *Config, clients *dep.ClientSet, once bool) (*watch.Watcher, error) {
+func newWatcher(c *Config, clients *dep.ClientSet, once bool) *watch.Watcher {
 	log.Printf("[INFO] (runner) creating watcher")
 
-	w, err := watch.NewWatcher(&watch.NewWatcherInput{
+	return watch.NewWatcher(&watch.NewWatcherInput{
 		Clients:          clients,
 		MaxStale:         config.TimeDurationVal(c.MaxStale),
 		Once:             once,
 		RetryFuncConsul:  watch.RetryFunc(c.Consul.Retry.RetryFunc()),
 		RetryFuncDefault: nil,
 	})
-	if err != nil {
-		return nil, errors.Wrap(err, "runner")
-	}
-	return w, nil
 }
